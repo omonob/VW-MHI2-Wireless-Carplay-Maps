@@ -1,0 +1,75 @@
+--- original/carplay/payload/common/feature-transaction.sh
++++ patched/carplay/payload/common/feature-transaction.sh
+@@ -274,12 +274,69 @@
+  "$PATCH" connectivity "$C/connectivity.json" "$S/generated/connectivity.json"
+  "$PATCH" si "$C/smartphone_integrator.json" "$S/generated/smartphone_integrator.json"
+  sh "$PAYLOAD/common/merge-wireless.sh" bundles "$P/mnt/app/eso/hmi/lsd/config/bundles.properties" "$S/generated/bundles.properties"
+- # Never claim files belonging to an unknown wireless implementation.
++ # Narrow legacy migration allowance. The transaction snapshot was sealed before
++ # this point; only the eight known WCP helpers plus the profile receiver may be
++ # replaced, and only when their exact pre-images are present and hash-verified.
++ # Unknown OTA files and pre-existing Wireless JARs remain protected.
+  if test ! -s "$ENTRY/installed.tsv";then
++  validate_snapshot "$S/before" || fail LEGACY_WIRELESS_BACKUP_INVALID
++  verify_legacy_wireless_target(){
++   legacy_target=$1
++   safe_target "$legacy_target" || fail LEGACY_WIRELESS_TARGET_SCOPE
++   # Read the journal with the shell's TAB-aware read instead of relying on the
++   # bundled QNX awk's -F handling. The full snapshot has already been validated.
++   legacy_matches=0;legacy_id=;legacy_before=
++   while IFS="$TAB" read -r record_id record_path record_hash;do
++    if test "$record_path" = "$legacy_target";then
++     legacy_matches=$((legacy_matches + 1))
++     legacy_id=$record_id
++     legacy_before=$record_hash
++    fi
++   done < "$S/before/files.tsv"
++   test "$legacy_matches" = 1 || {
++    echo "WMAPS_LEGACY_BACKUP_TARGET=$legacy_target"
++    echo "WMAPS_LEGACY_BACKUP_MATCHES=$legacy_matches"
++    fail LEGACY_WIRELESS_BACKUP_PATH_MISSING
++   }
++   echo "WMAPS_LEGACY_BACKUP_RECORD=$legacy_target id=$legacy_id before=$legacy_before"
++   case "$legacy_id" in f[0-9][0-9][0-9]);;*)fail LEGACY_WIRELESS_BACKUP_ID_INVALID;;esac
++   if test -e "$P$legacy_target" || test -L "$P$legacy_target";then
++    test ! -L "$P$legacy_target" && test -f "$P$legacy_target" || fail LEGACY_WIRELESS_TARGET_NOT_REGULAR
++    test "$legacy_before" != MISSING || fail LEGACY_WIRELESS_PREIMAGE_UNTRACKED
++    legacy_backup="$S/before/$legacy_id"
++    if test ! -f "$legacy_backup" || test -L "$legacy_backup";then
++     echo "WMAPS_LEGACY_BACKUP_EXPECTED=$legacy_backup"
++     echo "WMAPS_LEGACY_BACKUP_DIRECTORY=$S/before"
++     ls -ld "$S/before" "$legacy_backup" 2>&1 || :
++     fail LEGACY_WIRELESS_BACKUP_FILE_MISSING
++    fi
++    legacy_backup_hash=`wmaps_file_hash "$legacy_backup"` || fail LEGACY_WIRELESS_BACKUP_HASH_READ_FAILED
++    test "$legacy_backup_hash" = "$legacy_before" || {
++     echo "WMAPS_LEGACY_BACKUP_EXPECTED_HASH=$legacy_before"
++     echo "WMAPS_LEGACY_BACKUP_ACTUAL_HASH=$legacy_backup_hash"
++     fail LEGACY_WIRELESS_BACKUP_HASH_MISMATCH
++    }
++    legacy_live_hash=`wmaps_file_hash "$P$legacy_target"` || fail LEGACY_WIRELESS_PREIMAGE_HASH_READ_FAILED
++    test "$legacy_live_hash" = "$legacy_before" || {
++     echo "WMAPS_LEGACY_LIVE_EXPECTED_HASH=$legacy_before"
++     echo "WMAPS_LEGACY_LIVE_ACTUAL_HASH=$legacy_live_hash"
++     fail LEGACY_WIRELESS_PREIMAGE_CHANGED
++    }
++   else
++    test "$legacy_before" = MISSING || fail LEGACY_WIRELESS_PREIMAGE_DISAPPEARED
++   fi
++   echo "WMAPS_LEGACY_BACKUP_VERIFIED=$legacy_target"
++  }
+   while IFS="$TAB" read -r source target mode;do
+-   case "$target" in /mnt/ota/*|/mnt/app/eso/hmi/lsd/jars/CarPlayWireless-*.jar|/mnt/app/eso/hmi/lsd/jars/WirelessMapsBootstrap.jar)
+-    test ! -e "$P$target" || fail EXISTING_WIRELESS_REQUIRES_EXPLICIT_MIGRATION;;esac
++   case "$target" in
++    /mnt/ota/btstack_wrap.sh|/mnt/ota/libbtwcp.so|/mnt/ota/wcp_autostart.sh|/mnt/ota/wcp_chansync.sh|/mnt/ota/wcp_ctl.sh|/mnt/ota/wcp_pf.sh|/mnt/ota/wcp_pfwatch.sh|/mnt/ota/wcp_video)
++     verify_legacy_wireless_target "$target";;
++    /mnt/ota/*|/mnt/app/eso/hmi/lsd/jars/CarPlayWireless-*.jar|/mnt/app/eso/hmi/lsd/jars/WirelessMapsBootstrap.jar)
++     test ! -e "$P$target" && test ! -L "$P$target" || fail EXISTING_WIRELESS_REQUIRES_EXPLICIT_MIGRATION;;
++   esac
+   done < "$W/common-files.tsv"
++  # The AID-specific receiver is also replaced during the profile copy.
++  verify_legacy_wireless_target /mnt/ota/wcp_receiver
+  fi
+ fi
+ FIRST_CANDIDATE_OWNED=yes
